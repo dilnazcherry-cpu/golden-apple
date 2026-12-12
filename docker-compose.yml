@@ -1,0 +1,60 @@
+x-app-env: &app-env
+  DATABASE_URL: postgresql+psycopg2://${POSTGRES_USER:-golden}:${POSTGRES_PASSWORD:-golden}@postgres:5432/${POSTGRES_DB:-golden}
+  REDIS_URL: redis://redis:6379/0
+  PAYMENT_URL: http://payment-service:8080
+  JWT_SECRET: ${JWT_SECRET:-change-me-in-production}
+  RESERVATION_MINUTES: ${RESERVATION_MINUTES:-15}
+  RATE_LIMIT_PER_MIN: ${RATE_LIMIT_PER_MIN:-600}
+  LOG_LEVEL: ${LOG_LEVEL:-INFO}
+
+services:
+  postgres:
+    image: postgres:16
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-golden}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-golden}
+      POSTGRES_DB: ${POSTGRES_DB:-golden}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-golden} -d ${POSTGRES_DB:-golden}"]
+      interval: 5s
+      timeout: 5s
+      retries: 15
+
+  redis:
+    image: redis:7-alpine
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  payment-service:
+    build: ./mock_payment
+    ports:
+      - "8081:8080"
+
+  api:
+    build: .
+    environment: *app-env
+    ports:
+      - "8000:8000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      payment-service:
+        condition: service_started
+    command: sh -c "alembic upgrade head && python seed.py && uvicorn app.main:app --host 0.0.0.0 --port 8000"
+
+  worker:
+    build: .
+    environment: *app-env
+    depends_on:
+      - api
+    command: python -m app.worker
+
+volumes:
+  pgdata:
